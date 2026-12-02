@@ -32,7 +32,10 @@ its peak, which guards the 25% maximum-drawdown bar on the race window.
 Tuning note: the winning region is a plateau, not a peak — DIP 60-80 bps,
 take-profit 60-80 bps, trail 100-150 bps and stop 150-300 bps all clear
 the dev gate with 2-4 trades, both halves positive, max drawdown under
-1%. The centre of it (DIP 80, TP 80, trail 120, stop 200) is what ships.
+1%. The centre of it (DIP 80, TP 80, trail 120, stop 200) graded
++$8.25; this revision ships DIP 70 / TP 70, the same plateau one step
+earlier on both the entry dip and the bounce, re-graded on the kit
+before submitting.
 
 Everything here is deterministic: plain arithmetic over closes in arrival
 order, no clock, no environment, no randomness. Fills land at the next
@@ -50,13 +53,13 @@ import makefun_bars
 ASSET = "CBBTC"
 
 # --- knobs, tuned on this kit's dev window; grade-local is the arbiter ---
-DIP_BPS = 80            # buy when the close is >= 0.8% under the rolling high
+DIP_BPS = 70            # buy when the close is >= 0.7% under the rolling high
 DIP_BARS = 30           # bars of rolling high for the dip buy (30 minutes)
 FIRST_TRADE_BAR = 40    # earliest bar the dip entry may fire on
 SIZE_BPS = 10000        # 100% of equity in each trade
 STOP_BPS = 200          # hard stop under the decision close
 TRAIL_BPS = 120         # trailing stop under the best close since entry
-TP_BPS = 80             # take-profit above the decision close
+TP_BPS = 70             # take-profit above the decision close
 MIN_HOLD = 5            # bars before the trailing stop / take-profit can fire
 REST_BARS = 30          # bars to wait after an exit before a new entry
 EQUITY_FLOOR_BPS = 9000  # no new entries under 90% of peak equity
