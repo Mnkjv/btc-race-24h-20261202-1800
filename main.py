@@ -1,37 +1,38 @@
-"""cbBTC trend-recovery trader for make.fun btc-race-24h-20261202-1800.
+"""cbBTC dip-and-bounce trader for make.fun btc-race-24h-20261202-1800.
 
 Paper USDC only, starting at $1,000, long-only, one position at a time.
-The dev window this kit ships is a gently falling, choppy day: buy-and-hold
-ends about 1.56% down, the whole range is only about 2.7%, the first half
-loses 1.07% and the second half 0.49%. The price falls roughly 1.4% in the
-first six hours, recovers about 0.6% over the middle twelve, then falls
-again into the close. A full-size round trip costs roughly 26 bps once the
-4 bps fee, the 2 bps of slippage and the constant-product impact against
-roughly $830k of pool depth are all in, so a trade has to catch a real leg
-of the mid-window recovery, not a one-bar wiggle — and the bot would rather
-sit in cash for hours than pay the spread for a coin-flip bounce.
+The dev window this kit ships is a choppy, slowly falling day, not a
+trending one: buy-and-hold ends about 1.56% down, the whole 24h range is
+only about 2.7%, and every kit baseline loses on it (EMA-cross -$141.70,
+momentum -$17.90, RSI-Bollinger -$33.78, ADX-momentum -$62.55,
+buy-and-hold -$18.41). Trend following whipsaws here — the fast/slow EMA
+crosses up 34 times — so this bot does the opposite: it buys small dips
+inside the range and sells the bounce.
 
-How it gets in (flat only):
-  A. Snap-back dip: DISABLED on this window — on a day that drifts down,
-     dip buys catch falling knives (tested: dip entries fire mid-fall and
-     the stop eats them). The parameter stays in the code at 10000 bps so
-     the entry can never arm.
-  B. Recovery cross: the fast EMA pushes back above the slow EMA with the
-     close above the slow EMA and the fast EMA itself rising. The slow EMA
-     is still falling from the dip when the recovery starts, so a
-     slow-EMA-climb filter would block every genuine early cross.
+How it gets in (flat only): the close sits at least DIP_BPS below the
+rolling DIP_BARS-bar high and ticks up from the previous bar. On this
+window that fires near the troughs of the day's oscillations (around
+$59,700 and $59,450), not on dead-cat bounces in a fresh fall, because
+the dip is measured against a short 30-bar high: the price has to have
+actually pulled back within the last half hour.
 
 How it gets out (in a position, after MIN_HOLD bars):
+  - A take-profit TP_BPS above the decision close: the bounce this
+    window offers is about 0.8-1.0%, so bank it instead of waiting for a
+    run that never comes.
+  - A trailing stop TRAIL_BPS under the best close since entry, for the
+    legs that do run further.
   - A hard stop STOP_BPS under the decision close, so a flush that keeps
     flushing cannot take more than one bad trade's worth.
-  - A trailing stop TRAIL_BPS under the best close since entry, which is
-    what banks a recovery instead of handing it back.
-  - No exit on a fast/slow cross down: on the dev window that signal fires
-    in the middle of the rise and sells the move early.
 
 What keeps it small: full equity in, never adding to a loser, a cooldown
 after every exit, and no fresh entries once equity has slipped 10% under
 its peak, which guards the 25% maximum-drawdown bar on the race window.
+
+Tuning note: the winning region is a plateau, not a peak — DIP 60-80 bps,
+take-profit 60-80 bps, trail 100-150 bps and stop 150-300 bps all clear
+the dev gate with 2-4 trades, both halves positive, max drawdown under
+1%. The centre of it (DIP 80, TP 80, trail 120, stop 200) is what ships.
 
 Everything here is deterministic: plain arithmetic over closes in arrival
 order, no clock, no environment, no randomness. Fills land at the next
@@ -49,31 +50,25 @@ import makefun_bars
 ASSET = "CBBTC"
 
 # --- knobs, tuned on this kit's dev window; grade-local is the arbiter ---
-DIP_BPS = 10000          # dip entries disabled: never arms (see docstring)
-DIP_BARS = 120           # bars of rolling high for the dip buy
-FAST_SPAN = 8            # fast EMA length
-SLOW_SPAN = 30           # slow EMA length: fast turn to catch the recovery
-FIRST_TRADE_BAR = 40     # earliest bar the cross entry may fire on
-SIZE_BPS = 10000         # 100% of equity in each trade
-STOP_BPS = 300           # hard stop under the decision close
-TRAIL_BPS = 250          # trailing stop under the best close since entry
-MIN_HOLD = 60            # bars before the trailing stop can fire
-REST_BARS = 30           # bars to wait after an exit before a new entry
+DIP_BPS = 80            # buy when the close is >= 0.8% under the rolling high
+DIP_BARS = 30           # bars of rolling high for the dip buy (30 minutes)
+FIRST_TRADE_BAR = 40    # earliest bar the dip entry may fire on
+SIZE_BPS = 10000        # 100% of equity in each trade
+STOP_BPS = 200          # hard stop under the decision close
+TRAIL_BPS = 120         # trailing stop under the best close since entry
+TP_BPS = 80             # take-profit above the decision close
+MIN_HOLD = 5            # bars before the trailing stop / take-profit can fire
+REST_BARS = 30          # bars to wait after an exit before a new entry
 EQUITY_FLOOR_BPS = 9000  # no new entries under 90% of peak equity
-SLIP_CAP_BPS = 200       # max slippage named on every order
-MIN_SPEND = 1000000      # at least 1 USDC per buy (quote units)
+SLIP_CAP_BPS = 200      # max slippage named on every order
+MIN_SPEND = 1000000     # at least 1 USDC per buy (quote units)
 
 
-class DipTrendTrader:
-    """Indicator state plus the one-reply-per-batch decision."""
+class DipBounceTrader:
+    """Dip state plus the one-reply-per-batch decision."""
 
     def __init__(self):
         self.px = []               # closes in USD, arrival order
-        self.ema_f = None          # fast EMA
-        self.ema_s = None          # slow EMA
-        self.ema_f_prev = None     # fast EMA one bar ago
-        self.ema_s_prev = None     # slow EMA one bar ago
-        self.ema_s_path = []       # slow EMA history (kept for inspection)
         self.buy_px = 0.0          # decision close of the current trade
         self.best_px = 0.0         # best close since entry
         self.open_bar = -10 ** 9
@@ -82,35 +77,13 @@ class DipTrendTrader:
         self.bar_no = 0
         self.last_t = None
 
-    def _roll_ema(self, close):
-        self.ema_f_prev, self.ema_s_prev = self.ema_f, self.ema_s
-        if self.ema_f is None:
-            self.ema_f = self.ema_s = close
-        else:
-            self.ema_f += (2.0 / (FAST_SPAN + 1)) * (close - self.ema_f)
-            self.ema_s += (2.0 / (SLOW_SPAN + 1)) * (close - self.ema_s)
-        self.ema_s_path.append(self.ema_s)
-
     def _dip_signal(self, close):
+        # A real pullback inside the last half hour, ticking back up.
         top = max(self.px[-DIP_BARS:])
         return (
-            close < top * (1 - DIP_BPS / 10000.0)
-            and close > self.ema_f
-            and close > self.px[-2]
-        )
-
-    def _cross_signal(self, close):
-        # The slow EMA is still falling from the dip when the recovery
-        # starts, so a slow-EMA climb filter blocks every genuine early
-        # cross; require the fast EMA itself to be rising instead.
-        return (
             self.bar_no >= FIRST_TRADE_BAR
-            and self.ema_f_prev is not None
-            and self.ema_s_prev is not None
-            and self.ema_f > self.ema_s
-            and self.ema_f_prev <= self.ema_s_prev
-            and self.ema_f > self.ema_f_prev
-            and close > self.ema_s
+            and close < top * (1 - DIP_BPS / 10000.0)
+            and close > self.px[-2]
         )
 
     def _enter(self, state, equity):
@@ -152,7 +125,6 @@ class DipTrendTrader:
         self.last_t = bar.get("t")
         self.bar_no += 1
         self.px.append(close)
-        self._roll_ema(close)
 
         if state.warming_up:
             return []
@@ -170,7 +142,7 @@ class DipTrendTrader:
                 return []
             if equity * 10000 < self.equity_top * EQUITY_FLOOR_BPS:
                 return []
-            if self._dip_signal(close) or self._cross_signal(close):
+            if self._dip_signal(close):
                 return self._enter(state, equity)
             return []
 
@@ -178,16 +150,16 @@ class DipTrendTrader:
             self.best_px = close
         if close < self.buy_px * (1 - STOP_BPS / 10000.0):
             return self._leave(state, qty)
-        if (
-            self.bar_no - self.open_bar >= MIN_HOLD
-            and close < self.best_px * (1 - TRAIL_BPS / 10000.0)
-        ):
-            return self._leave(state, qty)
+        if self.bar_no - self.open_bar >= MIN_HOLD:
+            if close >= self.buy_px * (1 + TP_BPS / 10000.0):
+                return self._leave(state, qty)
+            if close < self.best_px * (1 - TRAIL_BPS / 10000.0):
+                return self._leave(state, qty)
         return []
 
 
 def run_bot():
-    trader = DipTrendTrader()
+    trader = DipBounceTrader()
     makefun_bars.run(lambda state, batch: trader.decide(state, batch),
                      on_done=lambda state, done: None)
 
